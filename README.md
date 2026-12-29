@@ -9,7 +9,14 @@ Alles passiert auf dem Gerät, die App hat keine Internetberechtigung.
   "Zuschnitt prüfen" markiert.
 - **Einstellungen:** Speicherort (Standard `Pictures/MemoryScan`) und Standardwerte der Kamera.
 
-Benötigt Android 11 oder neuer.
+## Installieren
+
+Benötigt Android 11 oder neuer auf einem Handy mit 64-Bit-ARM-Prozessor (praktisch alle aktuellen Geräte).
+
+1. Auf dem Handy unter [Releases](https://github.com/RubMet/MemoryScan/releases/latest) die APK herunterladen und öffnen.
+2. Beim ersten Mal fragt Android, ob der Browser Apps installieren darf. Das für die Installation erlauben.
+
+Updates werden genauso installiert, Einstellungen und Bilder bleiben erhalten.
 
 ## Tipps zum Scannen
 
@@ -29,8 +36,11 @@ $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
 .\gradlew connectedDebugAndroidTest   # Tests auf dem Handy
 ```
 
-`connectedDebugAndroidTest` deinstalliert die App danach. Einstellungen und noch nicht verarbeitete Scans gehen
-dabei verloren, gespeicherte Bilder bleiben.
+Der Entwicklungsstand heißt auf dem Handy "MemoryScan Debug" und lässt sich neben der veröffentlichten App
+installieren. `connectedDebugAndroidTest` deinstalliert ihn danach wieder, gespeicherte Bilder bleiben.
+
+`.\gradlew assembleRelease` baut die veröffentlichte Version. Signiert wird sie nur, wenn im Projektordner eine
+`keystore.properties` mit `storeFile`, `storePassword`, `keyAlias` und `keyPassword` liegt.
 
 ## Aufbau
 

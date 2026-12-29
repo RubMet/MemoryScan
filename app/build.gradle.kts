@@ -1,7 +1,14 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
+}
+
+// Der Schlüssel liegt nicht im Projekt. Ohne diese Datei entsteht eine unsignierte Release-APK.
+val signing = Properties().apply {
+    rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 
 android {
@@ -17,9 +24,31 @@ android {
         versionCode = 1
         versionName = "1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        ndk {
-            // Handys und der PC-Emulator. Weitere Architekturen würden nur die APK vergrößern.
-            abiFilters += listOf("arm64-v8a", "x86_64")
+    }
+
+    signingConfigs {
+        if (signing.isNotEmpty()) create("release") {
+            storeFile = file(signing.getProperty("storeFile"))
+            storePassword = signing.getProperty("storePassword")
+            keyAlias = signing.getProperty("keyAlias")
+            keyPassword = signing.getProperty("keyPassword")
+        }
+    }
+
+    buildTypes {
+        debug {
+            // Eigene Kennung, damit Entwicklungsstand und veröffentlichte App nebeneinander installierbar sind.
+            applicationIdSuffix = ".debug"
+            // Handys und der PC-Emulator.
+            ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        }
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.findByName("release")
+            // Nur Handys, das hält den Download klein.
+            ndk { abiFilters += "arm64-v8a" }
         }
     }
 
