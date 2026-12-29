@@ -1,0 +1,48 @@
+# MemoryScan
+
+Android-App, die Papierfotos mit der Handykamera einscannt, automatisch zuschneidet und als JPG speichert.
+Alles passiert auf dem Gerät, die App hat keine Internetberechtigung.
+
+- **Einzelfoto scannen:** aufnehmen, Ecken und Farben anpassen, speichern.
+- **Massenscan:** Foto für Foto aufnehmen, die Verarbeitung läuft im Hintergrund. Mit "Auto" löst die App selbst aus.
+- **Gescannte Bilder:** ansehen, teilen, löschen, nachbearbeiten. Bilder ohne sicher erkannte Kanten sind mit
+  "Zuschnitt prüfen" markiert.
+- **Einstellungen:** Speicherort (Standard `Pictures/MemoryScan`) und Standardwerte der Kamera.
+
+Benötigt Android 11 oder neuer.
+
+## Tipps zum Scannen
+
+- Einfarbiger Untergrund, der sich vom Foto abhebt. Auf stark gemasertem Holz irrt sich die Kantenerkennung öfter.
+- Rundherum etwas Untergrund im Bild lassen. "Auto" löst nur aus, wenn das ganze Foto zu sehen ist.
+- Gleichmäßiges Licht. Blitz und Lampen können auf glänzenden Fotos spiegeln.
+
+## Bauen
+
+Voraussetzung ist Android Studio mit eingerichtetem SDK. Den Ordner in Android Studio öffnen, Handy anschließen
+und auf "Run" klicken. Im Terminal:
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+.\gradlew installDebug                # bauen und aufs Handy bringen
+.\gradlew testDebugUnitTest           # Tests auf dem PC
+.\gradlew connectedDebugAndroidTest   # Tests auf dem Handy
+```
+
+`connectedDebugAndroidTest` deinstalliert die App danach. Einstellungen und noch nicht verarbeitete Scans gehen
+dabei verloren, gespeicherte Bilder bleiben.
+
+## Aufbau
+
+| Paket | Inhalt |
+|---|---|
+| `scan` | Kantenerkennung, Zuschnitt, Farben, automatisches Auslösen, Hintergrundverarbeitung |
+| `data` | Einstellungen, Datenbank der offenen Scans, Dateizugriff |
+| `ui` | Bildschirme |
+
+Die Schwellwerte der Kantenerkennung stehen in `scan/PhotoDetector.kt` und `scan/Quad.kt` (`Detection.CONFIDENT`),
+die des automatischen Auslösens in `scan/AutoCapture.kt`.
+
+## Lizenz
+
+[MIT](LICENSE)
