@@ -16,6 +16,8 @@ import de.memoryscan.app.scan.UnreadableImageException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -27,6 +29,9 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+/** Fertig verarbeiteter Massenscan. [scanId] ist gesetzt, wenn der Zuschnitt geprüft werden soll. */
+data class ScanResult(val uri: Uri, val takenAt: Long, val scanId: Long?)
+
 /** Weg eines Scans von der Aufnahme bis zum fertigen Bild. */
 class ScanRepository(
     private val context: Context,
@@ -37,6 +42,11 @@ class ScanRepository(
 
     val pendingCount: Flow<Int> = dao.pendingCount()
     val toReview: Flow<List<Scan>> = dao.toReview()
+
+    private val _lastResult = MutableStateFlow<ScanResult?>(null)
+
+    /** Zuletzt fertig gewordener Massenscan seit dem App-Start. */
+    val lastResult = _lastResult.asStateFlow()
 
     /** Massenscan-Aufnahmen: bleiben liegen, bis sie verarbeitet sind. */
     private val originals = File(context.filesDir, "originals").apply { mkdirs() }
@@ -50,9 +60,14 @@ class ScanRepository(
 
     fun hasFreeSpace(): Boolean = context.filesDir.usableSpace > MIN_FREE_BYTES
 
-    suspend fun enqueue(original: File, photoType: PhotoType, takenAt: Long) {
+    suspend fun enqueue(
+        original: File, photoType: PhotoType, takenAt: Long, label: PhotoLabel = PhotoLabel(), autoColor: Boolean = false,
+    ) {
         dao.insert(
-            Scan(status = ScanStatus.PENDING, originalPath = original.path, photoType = photoType, takenAt = takenAt)
+            Scan(
+                status = ScanStatus.PENDING, originalPath = original.path, photoType = photoType, takenAt = takenAt,
+                album = label.album, photoDate = label.exifDate(takenAt), autoColor = autoColor,
+            )
         )
         startProcessing()
     }
@@ -84,7 +99,9 @@ class ScanRepository(
         try {
             val cropped = try {
                 val color = ColorAdjust(blackWhite = scan.photoType == PhotoType.BLACK_WHITE)
-                PhotoProcessor.processAutomatically(original, output, color, scan.takenAt)
+                PhotoProcessor.processAutomatically(
+                    original, output, color, scan.takenAt, scan.photoDate, scan.autoColor,
+                )
             } catch (e: Exception) {
                 if (e !is UnreadableImageException && e !is CvException) throw e
                 // Nicht verarbeitbar: die Aufnahme trotzdem unverändert ablegen statt sie zu verlieren.
@@ -93,13 +110,14 @@ class ScanRepository(
             }
             // Speichern und Vermerken gehören zusammen, sonst entstünde nach einem Abbruch ein Duplikat.
             withContext(NonCancellable) {
-                val uri = images.save(output, scan.takenAt)
+                val uri = images.save(output, scan.takenAt, scan.album)
                 if (cropped) {
                     dao.delete(scan.id)
                     original.delete()
                 } else {
                     dao.update(scan.copy(status = ScanStatus.REVIEW, outputUri = uri.toString()))
                 }
+                _lastResult.value = ScanResult(uri, scan.takenAt, scan.id.takeUnless { cropped })
             }
         } finally {
             output.delete()
@@ -120,12 +138,13 @@ class ScanRepository(
     /** Speichert das Ergebnis des Editors. [replaces] ist das Bild, das dabei ersetzt wird. */
     suspend fun saveEdited(
         source: File, quarterTurns: Int, quad: Quad, color: ColorAdjust,
-        takenAt: Long, replaces: Uri?, scanId: Long?,
+        takenAt: Long, replaces: Uri?, scanId: Long?, album: String?, photoDate: String?,
     ) = withContext(Dispatchers.Default + NonCancellable) {
         val output = tempOutput()
         try {
-            PhotoProcessor.process(source, output, quarterTurns, quad, color, takenAt)
-            if (replaces != null) images.replace(replaces, output, takenAt) else images.save(output, takenAt)
+            PhotoProcessor.process(source, output, quarterTurns, quad, color, takenAt, photoDate)
+            if (replaces != null) images.replace(replaces, output, takenAt, album)
+            else images.save(output, takenAt, album)
             if (scanId != null) finishReview(scanId)
             source.delete()
         } finally {
@@ -140,6 +159,17 @@ class ScanRepository(
         dao.delete(id)
         File(scan.originalPath).delete()
     }
+
+    /** Wirft einen Massenscan samt Originalaufnahme weg. */
+    suspend fun discard(result: ScanResult) {
+        images.delete(result.uri)
+        result.scanId?.let { finishReview(it) }
+        _lastResult.compareAndSet(result, null)
+    }
+
+    suspend fun albumOf(uri: Uri): String? = images.albumOf(uri)
+
+    suspend fun rotateImage(uri: Uri): PendingIntent? = images.rotate(uri)
 
     suspend fun deleteImage(uri: Uri): PendingIntent? = images.delete(uri)
 
@@ -156,6 +186,11 @@ class ScanRepository(
             val date = ExifInterface(file).getAttribute(ExifInterface.TAG_DATETIME)
             SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).parse(date!!)!!.time
         }.getOrDefault(System.currentTimeMillis())
+    }
+
+    /** Aufnahmedatum des Papierfotos, falls es beim Scannen angegeben wurde. */
+    suspend fun photoDate(file: File): String? = withContext(Dispatchers.IO) {
+        runCatching { ExifInterface(file).getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL) }.getOrNull()
     }
 
     private fun tempOutput() = File.createTempFile("out", ".jpg", context.cacheDir)

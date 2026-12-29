@@ -15,6 +15,7 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,11 +31,13 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -69,9 +72,14 @@ import coil3.request.ImageRequest
 import de.memoryscan.app.R
 import de.memoryscan.app.data.StoredImage
 import de.memoryscan.app.ui.IconAction
+import de.memoryscan.app.ui.ZoomState
+import de.memoryscan.app.ui.zoomable
 import de.memoryscan.app.ui.theme.Marker
 import de.memoryscan.app.ui.theme.DarkScreenTheme
 import de.memoryscan.app.ui.theme.OnMarker
+
+/** Kantenlänge, mit der ein vergrößertes Bild geladen wird. */
+private const val SHARP_SIZE = 3000
 
 private val READ_PERMISSION =
     if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES
@@ -86,7 +94,7 @@ fun GalleryScreen(onBack: () -> Unit, onReview: (Long) -> Unit, onEdit: (Uri) ->
     var openedUri by rememberSaveable { mutableStateOf<String?>(null) }
 
     val confirmDelete = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
-        if (it.resultCode == Activity.RESULT_OK) vm.refresh()
+        vm.confirmed(it.resultCode == Activity.RESULT_OK)
     }
     LaunchedEffect(vm) {
         vm.confirmations.collect { confirmDelete.launch(IntentSenderRequest.Builder(it.intentSender).build()) }
@@ -97,7 +105,15 @@ fun GalleryScreen(onBack: () -> Unit, onReview: (Long) -> Unit, onEdit: (Uri) ->
         onPauseOrDispose {}
     }
 
-    val images = state.images
+    var album by rememberSaveable { mutableStateOf<String?>(null) }
+    val albums = remember(state.images) {
+        state.images.orEmpty().mapNotNull { it.album }.distinct().sortedWith(String.CASE_INSENSITIVE_ORDER)
+    }
+    // Verschwindet das letzte Bild eines Albums, wieder alle zeigen.
+    val shownAlbum = album?.takeIf { it in albums }
+    val images = remember(state.images, shownAlbum) {
+        state.images?.filter { shownAlbum == null || it.album == shownAlbum }
+    }
     val openedIndex = images?.indexOfFirst { it.uri.toString() == openedUri } ?: -1
     Box(Modifier.fillMaxSize()) {
         if (images != null && openedIndex >= 0) {
@@ -110,6 +126,7 @@ fun GalleryScreen(onBack: () -> Unit, onReview: (Long) -> Unit, onEdit: (Uri) ->
                 onClose = { openedUri = null },
                 onEdit = { image -> state.toReview[image.uri]?.let(onReview) ?: onEdit(image.uri) },
                 onAccept = vm::accept,
+                onRotate = vm::rotate,
                 onDelete = { image ->
                     // Nach dem Löschen beim Nachbarbild bleiben.
                     val index = images.indexOf(image)
@@ -118,7 +135,10 @@ fun GalleryScreen(onBack: () -> Unit, onReview: (Long) -> Unit, onEdit: (Uri) ->
                 },
             )
         } else {
-            Overview(state, onBack, onRefresh = vm::refresh, onOpen = { openedUri = it.uri.toString() })
+            Overview(
+                state, images, albums, shownAlbum, onAlbum = { album = it },
+                onBack, onRefresh = vm::refresh, onOpen = { openedUri = it.uri.toString() },
+            )
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).safeDrawingPadding())
     }
@@ -126,7 +146,16 @@ fun GalleryScreen(onBack: () -> Unit, onReview: (Long) -> Unit, onEdit: (Uri) ->
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Overview(state: GalleryUiState, onBack: () -> Unit, onRefresh: () -> Unit, onOpen: (StoredImage) -> Unit) {
+private fun Overview(
+    state: GalleryUiState,
+    images: List<StoredImage>?,
+    albums: List<String>,
+    album: String?,
+    onAlbum: (String?) -> Unit,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    onOpen: (StoredImage) -> Unit,
+) {
     val context = LocalContext.current
     var canReadAll by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, READ_PERMISSION) == PackageManager.PERMISSION_GRANTED)
@@ -165,9 +194,18 @@ private fun Overview(state: GalleryUiState, onBack: () -> Unit, onRefresh: () ->
                     Text("Scans aus früherer Installation anzeigen")
                 }
             }
+            if (albums.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                    Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(album == null, { onAlbum(null) }, { Text("Alle") })
+                    albums.forEach { name -> FilterChip(album == name, { onAlbum(name) }, { Text(name) }) }
+                }
+            }
             when {
-                state.images == null -> Centered { CircularProgressIndicator() }
-                state.images.isEmpty() -> Centered {
+                images == null -> Centered { CircularProgressIndicator() }
+                images.isEmpty() -> Centered {
                     Text(
                         "Noch keine Bilder in diesem Ordner. Scanne dein erstes Foto auf der Startseite.",
                         textAlign = TextAlign.Center,
@@ -179,13 +217,13 @@ private fun Overview(state: GalleryUiState, onBack: () -> Unit, onRefresh: () ->
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items(state.images, key = { it.uri.toString() }) { image ->
+                    items(images, key = { it.uri.toString() }) { image ->
                         Box(
                             Modifier.aspectRatio(1f).clip(RoundedCornerShape(6.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                 .clickable { onOpen(image) },
                         ) {
-                            Photo(image, ContentScale.Crop)
+                            Photo(image, state.turns[image.uri] ?: 0, ContentScale.Crop)
                             if (image.uri in state.toReview) {
                                 Text(
                                     "Zuschnitt prüfen",
@@ -213,6 +251,7 @@ private fun Viewer(
     onClose: () -> Unit,
     onEdit: (StoredImage) -> Unit,
     onAccept: (Long) -> Unit,
+    onRotate: (StoredImage) -> Unit,
     onDelete: (StoredImage) -> Unit,
 ) {
     val context = LocalContext.current
@@ -228,12 +267,23 @@ private fun Viewer(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconAction(R.drawable.ic_back, "Zurück zur Übersicht", onClick = onClose)
                     Text("${pager.currentPage + 1} von ${images.size}", Modifier.weight(1f))
+                    // Beim Prüfen des Zuschnitts dreht der Editor, er arbeitet mit der Originalaufnahme.
+                    if (image.uri !in state.toReview) {
+                        IconAction(R.drawable.ic_rotate, "Um 90 Grad drehen") { onRotate(image) }
+                    }
                     IconAction(R.drawable.ic_edit, "Bearbeiten") { onEdit(image) }
                     IconAction(R.drawable.ic_share, "Teilen") { share(context, image.uri) }
                     IconAction(R.drawable.ic_delete, "Löschen") { askDelete = image }
                 }
                 HorizontalPager(pager, Modifier.weight(1f), key = { images[it].uri.toString() }) { page ->
-                    Photo(images[page], ContentScale.Fit)
+                    val zoom = remember { ZoomState() }
+                    val shown = images.getOrNull(page) ?: return@HorizontalPager
+                    val turns = state.turns[shown.uri] ?: 0
+                    // Nach dem Blättern oder Drehen wieder das ganze Bild zeigen.
+                    LaunchedEffect(pager.settledPage, turns) { zoom.reset() }
+                    Box(Modifier.fillMaxSize().zoomable(zoom)) {
+                        Photo(shown, turns, ContentScale.Fit, sharp = zoom.isZoomed)
+                    }
                 }
                 state.toReview[image.uri]?.let { scanId ->
                     Column(Modifier.fillMaxWidth().padding(20.dp), Arrangement.spacedBy(12.dp)) {
@@ -264,11 +314,13 @@ private fun Viewer(
 }
 
 @Composable
-private fun Photo(image: StoredImage, scale: ContentScale) {
-    // Mit dem Änderungsdatum im Schlüssel erscheint nach dem Bearbeiten nicht das alte Bild.
-    val key = "${image.uri}-${image.modified}"
-    val request = ImageRequest.Builder(LocalContext.current).data(image.uri)
-        .memoryCacheKey("$key-$scale").build()
+private fun Photo(image: StoredImage, turns: Int, scale: ContentScale, sharp: Boolean = false) {
+    // Mit Änderungsdatum und Drehung im Schlüssel erscheint nach dem Bearbeiten nicht das alte Bild.
+    val key = "${image.uri}-${image.modified}-$turns-$scale"
+    val request = ImageRequest.Builder(LocalContext.current).data(image.uri).apply {
+        if (sharp) memoryCacheKey("$key-sharp").placeholderMemoryCacheKey(key).size(SHARP_SIZE)
+        else memoryCacheKey(key)
+    }.build()
     AsyncImage(request, contentDescription = image.name, Modifier.fillMaxSize(), contentScale = scale)
 }
 

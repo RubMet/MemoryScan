@@ -1,6 +1,8 @@
 package de.memoryscan.app.ui.camera
 
 import android.app.Application
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.util.Log
 import android.util.Size
 import androidx.camera.core.AspectRatio
@@ -23,12 +25,15 @@ import androidx.lifecycle.viewModelScope
 import de.memoryscan.app.container
 import de.memoryscan.app.data.CameraSettings
 import de.memoryscan.app.data.LightMode
+import de.memoryscan.app.data.PhotoLabel
 import de.memoryscan.app.data.PhotoType
 import de.memoryscan.app.data.Resolution
+import de.memoryscan.app.data.ScanResult
 import de.memoryscan.app.scan.AutoCapture
 import de.memoryscan.app.scan.FrameAnalyzer
 import de.memoryscan.app.scan.FrameInfo
 import de.memoryscan.app.scan.Quad
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,7 +62,16 @@ data class CameraUiState(
     /** Aufnahmen seit dem Öffnen der Kamera. */
     val captured: Int = 0,
     val pending: Int = 0,
-)
+    val label: PhotoLabel = PhotoLabel(),
+    /** Letztes fertiges Ergebnis seit dem Öffnen der Kamera. */
+    val last: ScanResult? = null,
+    /** Dieses Ergebnis wird gerade groß angezeigt. */
+    val reviewing: ScanResult? = null,
+    val editingLabel: Boolean = false,
+) {
+    /** Solange etwas die Kamera verdeckt, darf nichts von selbst auslösen. */
+    val covered: Boolean get() = reviewing != null || editingLabel
+}
 
 sealed interface CameraEvent {
     data class Captured(val draft: File?, val photoType: PhotoType) : CameraEvent
@@ -69,6 +83,14 @@ class CameraViewModel(app: Application, private val massScan: Boolean) : Android
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private val captureExecutor = Executors.newSingleThreadExecutor()
     private val autoCapture = AutoCapture()
+    private val openedAt = System.currentTimeMillis()
+    private var autoColor = true
+    private var sound = true
+
+    /** Auf dem Kanal für Systemtöne, damit ein stummgeschaltetes Handy still bleibt. */
+    private val tones by lazy {
+        runCatching { ToneGenerator(AudioManager.STREAM_SYSTEM, ToneGenerator.MAX_VOLUME) }.getOrNull()
+    }
     private var camera: Camera? = null
     private var imageCapture: ImageCapture? = null
 
@@ -90,6 +112,18 @@ class CameraViewModel(app: Application, private val massScan: Boolean) : Android
             _state.update { it.copy(settings = defaults) }
         }
         viewModelScope.launch {
+            app.container.settings.settings.collect { settings ->
+                autoColor = settings.autoColor
+                sound = settings.sound
+                _state.update { it.copy(label = settings.label) }
+            }
+        }
+        viewModelScope.launch {
+            scans.lastResult.collect { result ->
+                _state.update { it.copy(last = result?.takeIf { r -> massScan && r.takenAt >= openedAt }) }
+            }
+        }
+        viewModelScope.launch {
             scans.pendingCount.collect { count -> _state.update { it.copy(pending = count) } }
         }
     }
@@ -98,6 +132,32 @@ class CameraViewModel(app: Application, private val massScan: Boolean) : Android
     fun changeSettings(settings: CameraSettings) {
         _state.update { it.copy(settings = settings) }
         applyLight(settings.light)
+    }
+
+    fun editLabel(open: Boolean) = _state.update { it.copy(editingLabel = open) }
+
+    fun setLabel(label: PhotoLabel) {
+        editLabel(false)
+        viewModelScope.launch { getApplication<Application>().container.settings.setLabel(label) }
+    }
+
+    fun review(open: Boolean) = _state.update { it.copy(reviewing = if (open) it.last else null) }
+
+    /** Wirft das gezeigte Ergebnis weg. "Auto" nimmt dasselbe Foto danach nicht sofort wieder auf. */
+    fun discardReviewed() {
+        val result = _state.value.reviewing ?: return
+        review(false)
+        viewModelScope.launch {
+            try {
+                scans.discard(result)
+                _state.update { it.copy(captured = (it.captured - 1).coerceAtLeast(0)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Verwerfen fehlgeschlagen", e)
+                _events.send(CameraEvent.Failed("Das Bild konnte nicht gelöscht werden."))
+            }
+        }
     }
 
     fun setAuto(enabled: Boolean) = _state.update { it.copy(auto = enabled) }
@@ -169,9 +229,12 @@ class CameraViewModel(app: Application, private val massScan: Boolean) : Android
         }
     }
 
-    fun capture() {
+    fun capture() = capture(automatic = false)
+
+    private fun capture(automatic: Boolean) {
         val capture = imageCapture ?: return
         val settings = _state.value.settings ?: return
+        val label = _state.value.label
         if (_state.value.capturing) return
         if (!scans.hasFreeSpace()) {
             _events.trySend(CameraEvent.Failed("Der Speicher ist fast voll. Bitte erst Platz schaffen."))
@@ -184,7 +247,8 @@ class CameraViewModel(app: Application, private val massScan: Boolean) : Android
             val file = if (massScan) scans.newOriginal(takenAt) else scans.newDraft(takenAt)
             try {
                 capture.saveTo(file)
-                if (massScan) scans.enqueue(file, settings.photoType, takenAt)
+                if (massScan) scans.enqueue(file, settings.photoType, takenAt, label, autoColor)
+                if (automatic && sound) tones?.startTone(ToneGenerator.TONE_PROP_ACK, 200)
                 _state.update { it.copy(captured = it.captured + 1) }
                 _events.send(CameraEvent.Captured(file.takeUnless { massScan }, settings.photoType))
             } catch (e: ImageCaptureException) {
@@ -202,9 +266,13 @@ class CameraViewModel(app: Application, private val massScan: Boolean) : Android
     private fun onFrame(frame: FrameInfo) {
         lastFrame = frame
         val current = _state.value
-        val trigger = current.auto && !current.capturing && synchronized(autoCapture) { autoCapture.onFrame(frame) }
+        val trigger = current.auto && !current.covered && !current.capturing &&
+            synchronized(autoCapture) { autoCapture.onFrame(frame) }
         _state.update { it.copy(detected = frame.quad, autoState = autoCapture.state) }
-        if (trigger) viewModelScope.launch { capture() }
+        if (trigger) viewModelScope.launch {
+            // Wurde die Kamera genau jetzt verdeckt, gilt das Foto noch nicht als aufgenommen.
+            if (_state.value.covered) synchronized(autoCapture) { autoCapture.reset() } else capture(automatic = true)
+        }
     }
 
     private fun applyLight(light: LightMode) {
@@ -229,6 +297,7 @@ class CameraViewModel(app: Application, private val massScan: Boolean) : Android
     override fun onCleared() {
         analysisExecutor.shutdown()
         captureExecutor.shutdown()
+        tones?.release()
     }
 
     private companion object {

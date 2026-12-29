@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -50,6 +52,7 @@ import de.memoryscan.app.R
 import de.memoryscan.app.data.PhotoType
 import de.memoryscan.app.scan.ColorAdjust
 import de.memoryscan.app.ui.IconAction
+import de.memoryscan.app.ui.SwitchRow
 import de.memoryscan.app.ui.theme.Marker
 import de.memoryscan.app.ui.theme.DarkScreenTheme
 
@@ -109,10 +112,10 @@ fun EditorScreen(source: EditorSource, photoType: PhotoType?, onClose: () -> Uni
                         }
                     }
                     // Feste Höhe, damit das Bild beim Wechsel nicht springt.
-                    Box(Modifier.fillMaxWidth().height(248.dp).padding(horizontal = 20.dp, vertical = 8.dp)) {
+                    Box(Modifier.fillMaxWidth().height(296.dp).padding(horizontal = 20.dp, vertical = 8.dp)) {
                         when (state.tab) {
                             EditorTab.CROP -> CropControls(state, vm)
-                            EditorTab.COLOR -> ColorControls(state.color, vm::setColor)
+                            EditorTab.COLOR -> ColorControls(state.color, state.autoColor, vm::setColor, vm::setAutoColor)
                         }
                     }
                 }
@@ -167,14 +170,17 @@ private fun CropControls(state: EditorUiState, vm: EditorViewModel) {
 }
 
 @Composable
-private fun ColorControls(color: ColorAdjust, onChange: (ColorAdjust) -> Unit) {
-    Column {
+private fun ColorControls(
+    color: ColorAdjust, autoColor: Boolean, onChange: (ColorAdjust) -> Unit, onAutoColor: (Boolean) -> Unit,
+) {
+    Column(Modifier.verticalScroll(rememberScrollState())) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             FilterChip(!color.blackWhite, { onChange(color.copy(blackWhite = false)) }, { Text("Farbe") })
             FilterChip(color.blackWhite, { onChange(color.copy(blackWhite = true)) }, { Text("Schwarzweiß") })
             Box(Modifier.weight(1f))
-            TextButton(onClick = { onChange(ColorAdjust(blackWhite = color.blackWhite)) }) { Text("Zurücksetzen") }
+            TextButton(onClick = { onChange(ColorAdjust(blackWhite = color.blackWhite, auto = color.auto)) }) { Text("Zurücksetzen") }
         }
+        SwitchRow("Farben automatisch", autoColor, onAutoColor)
         Adjust("Helligkeit", color.brightness) { onChange(color.copy(brightness = it)) }
         Adjust("Kontrast", color.contrast) { onChange(color.copy(contrast = it)) }
         Adjust("Sättigung", color.saturation, !color.blackWhite) { onChange(color.copy(saturation = it)) }

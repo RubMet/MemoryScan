@@ -11,6 +11,8 @@ data class ColorAdjust(
     val saturation: Float = 0f,
     val warmth: Float = 0f,
     val blackWhite: Boolean = false,
+    /** Automatische Korrektur, die vor den Reglern wirkt. */
+    val auto: Levels? = null,
 ) {
     val isNeutral: Boolean get() = this == ColorAdjust()
 
@@ -29,6 +31,14 @@ data class ColorAdjust(
                 m[row * 5 + col] = c * gains[row] * saturated
             }
             m[row * 5 + 4] = offset
+            if (auto != null) {
+                val autoGains = auto.gains
+                val autoOffsets = auto.offsets
+                for (col in 0..2) {
+                    m[row * 5 + 4] += m[row * 5 + col] * autoOffsets[col]
+                    m[row * 5 + col] *= autoGains[col]
+                }
+            }
         }
         m[18] = 1f
         return m

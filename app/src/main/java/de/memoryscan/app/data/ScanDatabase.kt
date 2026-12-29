@@ -1,13 +1,18 @@
 package de.memoryscan.app.data
 
+import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
 import androidx.room.Insert
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 enum class ScanStatus {
@@ -27,6 +32,10 @@ data class Scan(
     val photoType: PhotoType,
     val takenAt: Long,
     val outputUri: String? = null,
+    val album: String? = null,
+    /** Aufnahmedatum des Papierfotos in Exif-Schreibweise, falls angegeben. */
+    val photoDate: String? = null,
+    @ColumnInfo(defaultValue = "0") val autoColor: Boolean = false,
 )
 
 @Dao
@@ -53,7 +62,21 @@ interface ScanDao {
     fun toReview(): Flow<List<Scan>>
 }
 
-@Database(entities = [Scan::class], version = 1, exportSchema = false)
+@Database(entities = [Scan::class], version = 2, exportSchema = false)
 abstract class ScanDatabase : RoomDatabase() {
     abstract fun scans(): ScanDao
+
+    companion object {
+        /** Ab Version 1.1 der App: Album, Aufnahmedatum und Farbautomatik. */
+        private val FROM_1_TO_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE scans ADD COLUMN album TEXT")
+                db.execSQL("ALTER TABLE scans ADD COLUMN photoDate TEXT")
+                db.execSQL("ALTER TABLE scans ADD COLUMN autoColor INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        fun open(context: Context, name: String = "scans.db"): ScanDatabase =
+            Room.databaseBuilder(context, ScanDatabase::class.java, name).addMigrations(FROM_1_TO_2).build()
+    }
 }

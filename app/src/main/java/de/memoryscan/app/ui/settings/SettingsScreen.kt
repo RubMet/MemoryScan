@@ -39,6 +39,7 @@ import de.memoryscan.app.data.LightMode
 import de.memoryscan.app.data.PhotoType
 import de.memoryscan.app.data.Resolution
 import de.memoryscan.app.ui.IconAction
+import de.memoryscan.app.ui.SwitchRow
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -100,6 +101,21 @@ fun SettingsScreen(onBack: () -> Unit) {
                         Text("Standardordner nutzen")
                     }
                 }
+            }
+
+            Text(
+                "Scannen",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(top = 24.dp),
+            )
+            SwitchRow("Farben automatisch", current.autoColor) { scope.launch { container.settings.setAutoColor(it) } }
+            Text(
+                "Entfernt Farbstiche, zum Beispiel durch Lampenlicht, und frischt blasse Fotos auf.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SwitchRow("Ton, wenn \"Auto\" ausgelöst hat", current.sound) {
+                scope.launch { container.settings.setSound(it) }
             }
 
             Text(

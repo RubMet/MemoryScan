@@ -2,7 +2,6 @@ package de.memoryscan.app
 
 import android.app.Application
 import android.content.Context
-import androidx.room.Room
 import de.memoryscan.app.data.ImageStore
 import de.memoryscan.app.data.ScanDatabase
 import de.memoryscan.app.data.ScanRepository
@@ -16,7 +15,7 @@ import org.opencv.android.OpenCVLoader
 class AppContainer(context: Context) {
     val settings = SettingsStore(context)
     val images = ImageStore(context, settings)
-    private val database = Room.databaseBuilder(context, ScanDatabase::class.java, "scans.db").build()
+    private val database = ScanDatabase.open(context)
     val scans = ScanRepository(context, database.scans(), images)
 }
 

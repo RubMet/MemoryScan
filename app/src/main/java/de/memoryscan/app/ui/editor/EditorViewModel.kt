@@ -11,7 +11,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import de.memoryscan.app.container
 import de.memoryscan.app.data.PhotoType
+import de.memoryscan.app.scan.AutoColor
 import de.memoryscan.app.scan.ColorAdjust
+import de.memoryscan.app.scan.Levels
 import de.memoryscan.app.scan.PhotoDetector
 import de.memoryscan.app.scan.PhotoProcessor
 import de.memoryscan.app.scan.Quad
@@ -19,6 +21,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -41,6 +44,7 @@ data class EditorUiState(
     val cropped: Bitmap? = null,
     val quad: Quad = Quad.full(),
     val color: ColorAdjust = ColorAdjust(),
+    val autoColor: Boolean = false,
     val tab: EditorTab = EditorTab.CROP,
     val edgesUncertain: Boolean = false,
     val saving: Boolean = false,
@@ -55,11 +59,14 @@ class EditorViewModel(
     private val photoType: PhotoType?,
 ) : AndroidViewModel(app) {
     private val scans = app.container.scans
+    private val settings = app.container.settings
     private var file: File? = null
     private var replaces: Uri? = null
     private var takenAt = System.currentTimeMillis()
     private var quarterTurns = 0
     private var detected: Quad? = null
+    private var album: String? = null
+    private var photoDate: String? = null
 
     private val _state = MutableStateFlow(EditorUiState())
     val state = _state.asStateFlow()
@@ -81,11 +88,16 @@ class EditorViewModel(
 
     private suspend fun load() {
         var type = photoType
+        var autoColor = false
         val input: File
         when {
             source.file != null -> {
                 input = File(source.file)
                 takenAt = input.nameWithoutExtension.toLongOrNull() ?: takenAt
+                val current = settings.settings.first()
+                album = current.label.album
+                photoDate = current.label.exifDate(takenAt)
+                autoColor = current.autoColor
             }
             source.scanId != null -> {
                 val scan = scans.scan(source.scanId) ?: throw IOException("Scan nicht gefunden")
@@ -93,12 +105,17 @@ class EditorViewModel(
                 replaces = scan.outputUri?.let(Uri::parse)
                 takenAt = scan.takenAt
                 type = scan.photoType
+                album = scan.album
+                photoDate = scan.photoDate
+                autoColor = scan.autoColor
             }
             else -> {
                 val uri = Uri.parse(source.imageUri)
                 input = scans.draftOf(uri)
                 replaces = uri
                 takenAt = scans.takenAt(input)
+                album = scans.albumOf(uri)
+                photoDate = scans.photoDate(input)
             }
         }
         file = input
@@ -108,12 +125,15 @@ class EditorViewModel(
             bitmap.withBgr { PhotoDetector.detect(it) }
         }
         detected = detection?.quad
+        val quad = detection?.quad ?: if (source.imageUri != null) Quad.full() else Quad.full(UNSURE_MARGIN)
+        val levels = if (autoColor) estimateLevels(bitmap, quad) else null
         _state.update {
             it.copy(
                 image = bitmap,
-                quad = detection?.quad ?: if (source.imageUri != null) Quad.full() else Quad.full(UNSURE_MARGIN),
+                quad = quad,
                 edgesUncertain = source.imageUri == null && detection?.isConfident != true,
-                color = ColorAdjust(blackWhite = type == PhotoType.BLACK_WHITE),
+                color = ColorAdjust(blackWhite = type == PhotoType.BLACK_WHITE, auto = levels),
+                autoColor = autoColor,
             )
         }
     }
@@ -127,6 +147,24 @@ class EditorViewModel(
     fun useFullImage() = setQuad(Quad.full())
 
     fun setColor(color: ColorAdjust) = _state.update { it.copy(color = color) }
+
+    fun setAutoColor(enabled: Boolean) {
+        val current = _state.value
+        val image = current.image ?: return
+        _state.update { it.copy(autoColor = enabled) }
+        viewModelScope.launch {
+            val levels = if (enabled) estimateLevels(image, current.quad) else null
+            // Wurde inzwischen wieder umgeschaltet, gilt das neuere Ergebnis.
+            _state.update { if (it.autoColor == enabled) it.copy(color = it.color.copy(auto = levels)) else it }
+        }
+    }
+
+    private suspend fun estimateLevels(image: Bitmap, quad: Quad): Levels? = withContext(Dispatchers.Default) {
+        image.withBgr { bgr ->
+            val crop = PhotoProcessor.crop(bgr, quad)
+            AutoColor.estimate(crop).also { crop.release() }
+        }
+    }
 
     fun rotate() {
         val image = _state.value.image ?: return
@@ -155,18 +193,29 @@ class EditorViewModel(
                     }
                 }
             }
-            _state.update { it.copy(tab = tab, cropped = cropped) }
+            // Mit neuen Ecken gehören andere Bildteile zum Foto.
+            val levels = if (current.autoColor) estimateLevels(image, current.quad) else null
+            _state.update {
+                // Wurde die Automatik währenddessen umgeschaltet, kümmert sich setAutoColor() darum.
+                val color = if (it.autoColor == current.autoColor) it.color.copy(auto = levels) else it.color
+                it.copy(tab = tab, cropped = cropped, color = color)
+            }
         }
     }
 
     fun save() {
         val input = file ?: return
         val current = _state.value
-        if (current.saving || current.saved || current.image == null) return
+        val image = current.image
+        if (current.saving || current.saved || image == null) return
         _state.update { it.copy(saving = true) }
         viewModelScope.launch {
             try {
-                scans.saveEdited(input, quarterTurns, current.quad, current.color, takenAt, replaces, source.scanId)
+                val levels = if (current.autoColor) estimateLevels(image, current.quad) else null
+                scans.saveEdited(
+                    input, quarterTurns, current.quad, current.color.copy(auto = levels), takenAt,
+                    replaces, source.scanId, album, photoDate,
+                )
                 _state.update { it.copy(saved = true) }
             } catch (e: CancellationException) {
                 throw e

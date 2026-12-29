@@ -1,6 +1,7 @@
 package de.memoryscan.app.scan
 
 import androidx.exifinterface.media.ExifInterface
+import de.memoryscan.app.data.PhotoLabel
 import org.opencv.core.Core
 import org.opencv.core.CvType
 import org.opencv.core.Mat
@@ -26,14 +27,22 @@ object PhotoProcessor {
     /** Kleiner Sicherheitsabstand nach innen, nur beim automatischen Zuschnitt. */
     private const val AUTO_INSET = 0.006f
 
-    /** Automatischer Zuschnitt. Liefert false, wenn das Bild mangels sicherer Kanten unbeschnitten blieb. */
-    fun processAutomatically(input: File, output: File, color: ColorAdjust, takenAt: Long): Boolean {
+    /**
+     * Automatischer Zuschnitt. Liefert false, wenn das Bild mangels sicherer Kanten unbeschnitten blieb.
+     * [photoDate] ist das Aufnahmedatum des Papierfotos, falls bekannt.
+     */
+    fun processAutomatically(
+        input: File, output: File, color: ColorAdjust, takenAt: Long,
+        photoDate: String? = null, autoColor: Boolean = false,
+    ): Boolean {
         val source = read(input)
         try {
             val detection = PhotoDetector.detect(source)?.takeIf { it.isConfident }
             val result = crop(source, detection?.quad?.inset(AUTO_INSET) ?: Quad.full())
             try {
-                write(result, output, color, takenAt)
+                // Unbeschnitten würde der Untergrund die Farbkorrektur verfälschen.
+                val levels = if (autoColor && detection != null) AutoColor.estimate(result) else null
+                write(result, output, color.copy(auto = levels), takenAt, photoDate)
             } finally {
                 result.release()
             }
@@ -44,12 +53,15 @@ object PhotoProcessor {
     }
 
     /** Zuschnitt nach Vorgabe aus dem Editor. [quad] bezieht sich auf das bereits gedrehte Bild. */
-    fun process(input: File, output: File, quarterTurns: Int, quad: Quad, color: ColorAdjust, takenAt: Long) {
+    fun process(
+        input: File, output: File, quarterTurns: Int, quad: Quad, color: ColorAdjust, takenAt: Long,
+        photoDate: String? = null,
+    ) {
         val source = rotate(read(input), quarterTurns)
         try {
             val result = crop(source, quad)
             try {
-                write(result, output, color, takenAt)
+                write(result, output, color, takenAt, photoDate)
             } finally {
                 result.release()
             }
@@ -114,7 +126,7 @@ object PhotoProcessor {
         return mat
     }
 
-    private fun write(bgr: Mat, output: File, color: ColorAdjust, takenAt: Long) {
+    private fun write(bgr: Mat, output: File, color: ColorAdjust, takenAt: Long, photoDate: String?) {
         applyColor(bgr, color)
         val params = MatOfInt(Imgcodecs.IMWRITE_JPEG_QUALITY, JPEG_QUALITY)
         val ok = Imgcodecs.imwrite(output.path, bgr, params)
@@ -124,6 +136,11 @@ object PhotoProcessor {
             val date = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date(takenAt))
             setAttribute(ExifInterface.TAG_DATETIME, date)
             setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, date)
+            if (photoDate != null) {
+                setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, photoDate)
+                // Ohne Zeitzone übernimmt Android ein Datum nicht, das weit vor dem Speichern liegt.
+                setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, PhotoLabel.exifOffset(photoDate))
+            }
             setAttribute(ExifInterface.TAG_SOFTWARE, "MemoryScan")
             saveAttributes()
         }

@@ -27,6 +27,8 @@ data class GalleryUiState(
     val usesDefaultFolder: Boolean = true,
     val folderUnavailable: Boolean = false,
     val pending: Int = 0,
+    /** Wie oft ein Bild hier gedreht wurde. Das Änderungsdatum ist dafür zu ungenau. */
+    val turns: Map<Uri, Int> = emptyMap(),
 )
 
 class GalleryViewModel(app: Application) : AndroidViewModel(app) {
@@ -36,7 +38,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(GalleryUiState())
     val state = _state.asStateFlow()
 
-    /** Löschanfragen, die Android vom Nutzer bestätigen lassen will. */
+    /** Anfragen zum Löschen oder Ändern, die Android vom Nutzer bestätigen lassen will. */
     private val _confirmations = Channel<PendingIntent>(Channel.BUFFERED)
     val confirmations = _confirmations.receiveAsFlow()
 
@@ -80,6 +82,42 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun accept(scanId: Long) {
         viewModelScope.launch { scans.finishReview(scanId) }
+    }
+
+    /** Drehung, die auf die Erlaubnis von Android wartet. */
+    private var waitingRotation: StoredImage? = null
+    private var rotating = false
+
+    fun rotate(image: StoredImage) {
+        if (rotating) return
+        rotating = true
+        viewModelScope.launch {
+            try {
+                val confirmation = scans.rotateImage(image.uri)
+                waitingRotation = if (confirmation != null) image else null
+                if (confirmation != null) {
+                    _confirmations.send(confirmation)
+                } else {
+                    _state.update { it.copy(turns = it.turns + (image.uri to (it.turns[image.uri] ?: 0) + 1)) }
+                    refresh()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("GalleryViewModel", "Drehen fehlgeschlagen", e)
+                _messages.send("Das Bild konnte nicht gedreht werden.")
+            } finally {
+                rotating = false
+            }
+        }
+    }
+
+    /** Antwort auf eine Anfrage aus [confirmations]. */
+    fun confirmed(granted: Boolean) {
+        val image = waitingRotation
+        waitingRotation = null
+        if (!granted) return
+        if (image != null) rotate(image) else refresh()
     }
 
     fun delete(image: StoredImage) {

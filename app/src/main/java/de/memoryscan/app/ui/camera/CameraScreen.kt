@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.compose.CameraXViewfinder
@@ -27,10 +28,13 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -53,22 +57,27 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil3.compose.AsyncImage
 import de.memoryscan.app.R
 import de.memoryscan.app.data.LightMode
 import de.memoryscan.app.data.PhotoType
 import de.memoryscan.app.data.Resolution
+import de.memoryscan.app.data.ScanResult
 import de.memoryscan.app.scan.AutoCapture
 import de.memoryscan.app.scan.Quad
 import de.memoryscan.app.ui.IconAction
@@ -185,6 +194,7 @@ private fun CameraContent(
         }
     }
 
+    if (state.editingLabel) LabelDialog(state.label, vm::setLabel) { vm.editLabel(false) }
     Column(Modifier.safeDrawingPadding().fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             IconAction(R.drawable.ic_back, "Zurück", onClick = onBack)
@@ -195,6 +205,14 @@ private fun CameraContent(
             )
             if (massScan) Counter(state)
         }
+        AssistChip(
+            onClick = { vm.editLabel(true) },
+            label = {
+                Text(state.label.text.ifEmpty { "Album und Jahr angeben" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            },
+            leadingIcon = { Icon(painterResource(R.drawable.ic_label), null, Modifier.size(18.dp)) },
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
 
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             Box(Modifier.aspectRatio(3f / 4f).clip(RoundedCornerShape(12.dp))) {
@@ -212,7 +230,9 @@ private fun CameraContent(
             Modifier.fillMaxWidth().padding(vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.weight(1f))
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                state.last?.let { LastScan(it) { vm.review(true) } }
+            }
             ShutterButton(enabled = state.ready && !state.capturing, onClick = vm::capture)
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 if (massScan && state.liveDetection) {
@@ -245,6 +265,42 @@ private fun CameraContent(
                         vm.changeSettings(settings.copy(light = it))
                     }
                 }
+            }
+        }
+    }
+    state.reviewing?.let { LastScanViewer(it, onKeep = { vm.review(false) }, onDiscard = vm::discardReviewed) }
+}
+
+/** Vorschaubild des letzten Ergebnisses. Mit gelbem Rahmen, wenn der Zuschnitt geprüft werden soll. */
+@Composable
+private fun LastScan(result: ScanResult, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(10.dp)
+    AsyncImage(
+        result.uri, "Letzten Scan ansehen", contentScale = ContentScale.Crop,
+        modifier = Modifier.size(64.dp).clip(shape)
+            .border(2.dp, if (result.scanId != null) Marker else Color.White, shape)
+            .clickable(role = Role.Button, onClick = onClick),
+    )
+}
+
+@Composable
+private fun LastScanViewer(result: ScanResult, onKeep: () -> Unit, onDiscard: () -> Unit) {
+    BackHandler(onBack = onKeep)
+    // Eigene Fläche über der Kamera, die auch alle Berührungen abfängt.
+    Surface(Modifier.fillMaxSize(), color = Color.Black, contentColor = Color.White) {
+        Column(Modifier.safeDrawingPadding().padding(bottom = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Letzter Scan", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(16.dp))
+            AsyncImage(result.uri, "Letzter Scan", Modifier.weight(1f).fillMaxWidth())
+            if (result.scanId != null) {
+                Text(
+                    "Die Kanten wurden nicht sicher erkannt, das Bild ist unbeschnitten. " +
+                        "Zuschneiden kannst du es später unter \"Gescannte Bilder\".",
+                    Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                )
+            }
+            Row(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(onClick = onDiscard) { Text("Verwerfen") }
+                Button(onClick = onKeep) { Text("Behalten") }
             }
         }
     }
